@@ -18,7 +18,10 @@ Usage:
 import os
 import sys
 import threading
+import time
 import traceback
+
+import sounddevice as sd
 
 # When built with PyInstaller's --windowed flag there is no console, so
 # sys.stdout/sys.stderr are None. Several dependencies (tqdm's download
@@ -169,6 +172,20 @@ def main():
                     show_popup("Didn't catch that.", width=cfg["popup_width"], seconds=cfg["popup_seconds"])
                     continue
                 handle_one_turn(wav_bytes, cfg)
+
+        except sd.PortAudioError:
+            # No usable microphone (no default input device, mic access
+            # blocked in Windows privacy settings, wrong input_device
+            # index, etc). Retrying instantly in a loop just burns CPU
+            # and spams the popup, so log once per failure and back off.
+            traceback.print_exc()
+            show_popup(
+                "No microphone found — check Windows Sound settings "
+                "(Input) and Privacy > Microphone access.",
+                width=cfg.get("popup_width", 380),
+                seconds=5,
+            )
+            time.sleep(5)
 
         except Exception:
             # Keep the listener alive even if one round-trip fails

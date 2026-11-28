@@ -10,11 +10,10 @@ first answer and keeps taking follow-up turns (Xiaozhi-style) using silence
 detection instead of requiring the wake word every time, until you go quiet
 for `conversation_silence_timeout` seconds.
 
-No microphone? Right-click (or click) the tray icon -> "Type a prompt..."
-opens the same card with a text box instead, like the keyboard fallback on
-Android's Assistant. This works whether or not a mic is present; when none
-is detected at startup, voice listening is skipped entirely and typing is
-the only way in, same look either way.
+Click the tray icon -> "Ask Gemini" any time for a single input bar: type a
+prompt and hit Enter, or click the mic icon to speak instead. The mic icon
+only appears when a microphone is actually available, so this also works on
+a machine with no mic at all.
 
 Usage:
     python main.py
@@ -59,13 +58,13 @@ import pystray
 from wakeword import WakeWordListener
 from stt import record_until_silence, transcribe
 from llm import ask
-from popup import show_popup, show_text_prompt
+from popup import show_popup, show_ask_bar
 import startup
 
 # Tkinter isn't officially thread-safe. Voice turns run on a background
-# thread while typed prompts are handled on the main thread, and both call
-# into popup.py, so every call is serialized through this lock to make
-# sure only one Tk root ever exists at a time.
+# thread while the ask bar runs on the main thread, and both call into
+# popup.py, so every call is serialized through this lock to make sure
+# only one Tk root ever exists at a time.
 POPUP_LOCK = threading.Lock()
 
 
@@ -74,9 +73,9 @@ def safe_popup(*args, **kwargs):
         show_popup(*args, **kwargs)
 
 
-def safe_text_prompt(*args, **kwargs):
+def safe_ask_bar(*args, **kwargs):
     with POPUP_LOCK:
-        return show_text_prompt(*args, **kwargs)
+        return show_ask_bar(*args, **kwargs)
 
 
 def load_config(path: str = "config.yaml") -> dict:
@@ -88,7 +87,7 @@ def mic_available(input_device=None) -> bool:
     """
     Cheap check for a usable input device, so we can fall back to typed
     prompts instead of repeatedly hitting the same PortAudioError every
-    time the wake-word listener tries to open the mic.
+    time something tries to open the mic.
     """
     try:
         sd.check_input_settings(device=input_device, samplerate=16000, channels=1)
@@ -98,26 +97,26 @@ def mic_available(input_device=None) -> bool:
 
 
 def make_tray_icon() -> Image.Image:
-    img = Image.new("RGB", (64, 64), "#1e1e24")
+    img = Image.new("RGB", (64, 64), "#000000")
     draw = ImageDraw.Draw(img)
-    draw.ellipse((12, 12, 52, 52), fill="#8ab4f8")
+    draw.ellipse((12, 12, 52, 52), outline="#FFFFFF", width=4)
     return img
 
 
-def run_tray(stop_event: threading.Event, text_queue: "queue.Queue"):
+def run_tray(stop_event: threading.Event, ask_queue: "queue.Queue"):
     def on_quit(icon, _item):
         stop_event.set()
         icon.stop()
 
-    def on_type_prompt(icon, _item):
-        text_queue.put(True)
+    def on_ask(icon, _item):
+        ask_queue.put(True)
 
     icon = pystray.Icon(
         "gemini-wakeword",
         make_tray_icon(),
         "Gemini WakeWord",
         menu=pystray.Menu(
-            pystray.MenuItem("Type a prompt...", on_type_prompt),
+            pystray.MenuItem("Ask Gemini", on_ask),
             pystray.MenuItem("Quit", on_quit),
         ),
     )
@@ -132,6 +131,22 @@ def answer_question(question: str, cfg: dict):
         seconds=cfg["popup_seconds"],
         title=question,
     )
+
+
+def record_and_answer(cfg: dict):
+    """Manual push-to-talk: record one turn right now and answer it."""
+    safe_popup("", width=cfg["popup_width"], seconds=2, title="Gemini", mode="listening")
+    wav_bytes = record_until_silence(
+        max_seconds=cfg["max_turn_seconds"],
+        silence_duration=cfg["end_of_turn_silence"],
+        energy_threshold=cfg["energy_threshold"],
+        start_timeout=cfg["max_turn_seconds"],
+        input_device=cfg.get("input_device"),
+    )
+    if not wav_bytes:
+        safe_popup("Didn't catch that.", width=cfg["popup_width"], seconds=cfg["popup_seconds"])
+        return
+    handle_one_turn(wav_bytes, cfg)
 
 
 def handle_one_turn(wav_bytes: bytes, cfg: dict) -> bool:
@@ -203,19 +218,16 @@ def voice_loop(cfg: dict, stop_event: threading.Event):
                 handle_one_turn(wav_bytes, cfg)
 
         except sd.PortAudioError:
-            # No usable microphone (unplugged mid-run, mic access blocked in
-            # Windows privacy settings, wrong input_device index, etc).
-            # Retrying instantly in a loop just burns CPU and spams the
-            # popup, so log once per failure, tell the person they can type
-            # instead, and back off.
+            # Mic unplugged mid-run (or access revoked). Don't loop forever
+            # spamming popups — log it, tell the person once, and stop this
+            # thread; "Ask Gemini" from the tray still works for typing.
             traceback.print_exc()
             safe_popup(
-                "No microphone found — use the tray icon's 'Type a "
-                "prompt...' instead, or check Windows Sound/Privacy settings.",
+                "Mic disconnected. Use Ask Gemini (tray icon) to type instead.",
                 width=cfg.get("popup_width", 380),
                 seconds=5,
             )
-            time.sleep(5)
+            return
 
         except Exception:
             # Keep the listener alive even if one round-trip fails
@@ -230,24 +242,27 @@ def voice_loop(cfg: dict, stop_event: threading.Event):
             )
 
 
-def text_loop(cfg: dict, stop_event: threading.Event, text_queue: "queue.Queue"):
+def ask_loop(cfg: dict, stop_event: threading.Event, ask_queue: "queue.Queue"):
     """
-    Handles "Type a prompt..." requests from the tray icon. Runs on the
-    main thread for the lifetime of the app, whether or not a mic/voice
-    loop is also running in the background.
+    Handles "Ask Gemini" requests from the tray icon: one bar, type or click
+    the mic. Runs on the main thread for the lifetime of the app.
     """
     while not stop_event.is_set():
         try:
-            text_queue.get(timeout=0.5)
+            ask_queue.get(timeout=0.5)
         except queue.Empty:
             continue
 
-        question = safe_text_prompt(width=cfg.get("popup_width", 380), title="Ask Gemini")
-        if not question:
+        mic_enabled = mic_available(cfg.get("input_device"))
+        mode, value = safe_ask_bar(width=cfg.get("popup_width", 380), mic_enabled=mic_enabled)
+        if mode is None:
             continue
 
         try:
-            answer_question(question, cfg)
+            if mode == "voice":
+                record_and_answer(cfg)
+            else:
+                answer_question(value, cfg)
         except Exception:
             traceback.print_exc()
             safe_popup(
@@ -273,9 +288,9 @@ def main():
     # with no direct access to cfg.
     os.environ["GROQ_API_KEY_RUNTIME"] = cfg.get("groq_api_key", "")
     stop_event = threading.Event()
-    text_queue: "queue.Queue" = queue.Queue()
+    ask_queue: "queue.Queue" = queue.Queue()
 
-    tray_thread = threading.Thread(target=run_tray, args=(stop_event, text_queue), daemon=True)
+    tray_thread = threading.Thread(target=run_tray, args=(stop_event, ask_queue), daemon=True)
     tray_thread.start()
 
     if mic_available(cfg.get("input_device")):
@@ -283,17 +298,11 @@ def main():
         voice_thread.start()
     else:
         print("No microphone detected at startup — voice wake-word disabled; "
-              "use the tray icon's 'Type a prompt...' instead.")
-        safe_popup(
-            "No microphone detected. Click the tray icon and choose "
-            "'Type a prompt...' to ask Gemini by typing instead.",
-            width=cfg.get("popup_width", 380),
-            seconds=6,
-        )
+              "use the tray icon's 'Ask Gemini' instead.")
 
-    # Typed prompts work whether or not voice is running, and keep the
+    # "Ask Gemini" works whether or not voice is running, and keeps the
     # process (and the tray icon) alive until Quit is chosen.
-    text_loop(cfg, stop_event, text_queue)
+    ask_loop(cfg, stop_event, ask_queue)
 
 
 if __name__ == "__main__":

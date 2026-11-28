@@ -1,8 +1,7 @@
 """
-The popup card — redesigned as a floating, rounded, dark card in Claude's
-orange/black palette (a left accent bar in Claude's brand orange "Crail",
-near-black body, cream text), with a slide-up entrance and an animated
-3-bar "listening" waveform instead of a static "Listening..." label.
+The popup card — minimal black-and-white design (Resend-style: pure black
+card, a hairline white-on-black border instead of a colored accent, tight
+uppercase micro-labels, plenty of negative space).
 
 Rounded + truly transparent corners (so it reads as a floating card on the
 desktop, not a gray rectangle) uses a Windows-only Tkinter trick:
@@ -18,39 +17,58 @@ from PIL import Image, ImageDraw, ImageTk, ImageChops
 
 IS_WINDOWS = sys.platform == "win32"
 
-# --- Claude-ish orange/black palette ---
-CARD_BG = (25, 24, 23, 255)        # near-black card body
-CARD_BG_HEX = "#191817"
-ACCENT = (217, 119, 87, 255)       # "Crail" orange
-ACCENT_HEX = "#D97757"
-TEXT_PRIMARY = "#F5F4ED"           # warm off-white
-TEXT_MUTED = "#A39E97"
+# --- Minimal black/white palette ---
+CARD_BG = (8, 8, 8, 255)           # near-pure-black card body
+CARD_BG_HEX = "#080808"
+FIELD_BG_HEX = "#121212"           # entry/button fill, one shade up from the card
+BORDER = (255, 255, 255, 46)       # faint white hairline, ~18% opacity
+TEXT_PRIMARY = "#FFFFFF"
+TEXT_MUTED = "#8A8A8A"
 SENTINEL = "#FE01FE"               # arbitrary magenta used only as the "see-through" marker
-RADIUS = 20
-ACCENT_BAR_W = 5
+RADIUS = 12
+BORDER_W = 1
 
 
 def _rounded_card_image(width: int, height: int) -> Image.Image:
-    """
-    Builds the rounded card with its left accent strip. The strip is drawn
-    as a flat rectangle, then its alpha is clipped against the main card's
-    own rounded-corner silhouette (via ImageChops.multiply on the alpha
-    channels) so it naturally follows the curve at the top/bottom-left
-    corners instead of squaring them off.
-    """
+    """Flat black card, rounded corners, a single faint hairline border — no accent color."""
     base = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    ImageDraw.Draw(base).rounded_rectangle(
-        [0, 0, width - 1, height - 1], radius=RADIUS, fill=CARD_BG
+    draw = ImageDraw.Draw(base)
+    draw.rounded_rectangle([0, 0, width - 1, height - 1], radius=RADIUS, fill=CARD_BG)
+    draw.rounded_rectangle(
+        [0, 0, width - 1, height - 1], radius=RADIUS, outline=BORDER, width=BORDER_W
     )
+    return base
 
-    accent_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    ImageDraw.Draw(accent_layer).rectangle(
-        [0, 0, ACCENT_BAR_W, height], fill=ACCENT
+
+def _mic_icon(size: int = 20, color: str = TEXT_PRIMARY) -> Image.Image:
+    """A plain outline mic glyph, drawn flat (no external icon assets needed)."""
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    w = size
+    cap_w = w * 0.30
+    cap_h = w * 0.46
+    cx = w / 2
+    cap_top = w * 0.08
+    d.rounded_rectangle(
+        [cx - cap_w / 2, cap_top, cx + cap_w / 2, cap_top + cap_h],
+        radius=cap_w / 2,
+        outline=color,
+        width=2,
     )
-    clipped_alpha = ImageChops.multiply(base.split()[3], accent_layer.split()[3])
-    accent_layer.putalpha(clipped_alpha)
-
-    return Image.alpha_composite(base, accent_layer)
+    arc_top = cap_top + cap_h - w * 0.08
+    arc_bottom = w * 0.76
+    d.arc(
+        [cx - cap_w * 0.95, arc_top, cx + cap_w * 0.95, arc_bottom],
+        start=0,
+        end=180,
+        fill=color,
+        width=2,
+    )
+    stem_y0 = (arc_top + arc_bottom) / 2
+    d.line([cx, stem_y0, cx, w * 0.90], fill=color, width=2)
+    base_w = cap_w * 0.85
+    d.line([cx - base_w / 2, w * 0.90, cx + base_w / 2, w * 0.90], fill=color, width=2)
+    return img
 
 
 def _measure_height(root, text, wraplength, font) -> int:
@@ -88,6 +106,27 @@ def _start_listening_animation(canvas, bars):
     step()
 
 
+def _new_card_root():
+    root = tk.Tk()
+    root.overrideredirect(True)
+    root.attributes("-topmost", True)
+    if IS_WINDOWS:
+        root.configure(bg=SENTINEL)
+        root.attributes("-transparentcolor", SENTINEL)
+    else:
+        root.configure(bg=CARD_BG_HEX)
+    return root
+
+
+def _place_bottom_right(root, width, card_h):
+    root.update_idletasks()
+    screen_w = root.winfo_screenwidth()
+    screen_h = root.winfo_screenheight()
+    target_x = screen_w - width - 20
+    target_y = screen_h - card_h - 60
+    _animate_slide(root, target_x, target_y, width, card_h)
+
+
 def show_popup(
     text: str,
     width: int = 380,
@@ -100,22 +139,14 @@ def show_popup(
     animated 3-bar waveform instead of static text, for the brief moment
     right after the wake word fires.
     """
-    root = tk.Tk()
-    root.overrideredirect(True)
-    root.attributes("-topmost", True)
-
-    if IS_WINDOWS:
-        root.configure(bg=SENTINEL)
-        root.attributes("-transparentcolor", SENTINEL)
-    else:
-        root.configure(bg=CARD_BG_HEX)
+    root = _new_card_root()
 
     pad_x, pad_y = 18, 16
-    header_font = ("Segoe UI", 10, "bold")
+    header_font = ("Segoe UI", 9, "bold")
     body_font = ("Segoe UI", 11)
+    title_label = title.upper()
 
-    # Measure content height first so the rounded card image matches.
-    header_h = _measure_height(root, title, width - pad_x * 2, header_font)
+    header_h = _measure_height(root, title_label, width - pad_x * 2, header_font)
     body_h = 36 if mode == "listening" else _measure_height(
         root, text, width - pad_x * 2, body_font
     )
@@ -125,26 +156,24 @@ def show_popup(
     photo = ImageTk.PhotoImage(card_img)
 
     bg_label = tk.Label(root, image=photo, bg=SENTINEL if IS_WINDOWS else CARD_BG_HEX, bd=0)
-    bg_label.image = photo  # keep a reference alive
+    bg_label.image = photo
     bg_label.place(x=0, y=0)
 
     header = tk.Label(
-        root, text=title, bg=CARD_BG_HEX, fg=ACCENT_HEX, font=header_font, anchor="w"
+        root, text=title_label, bg=CARD_BG_HEX, fg=TEXT_MUTED, font=header_font, anchor="w"
     )
-    header.place(x=pad_x + ACCENT_BAR_W, y=pad_y, width=width - pad_x * 2 - ACCENT_BAR_W)
+    header.place(x=pad_x, y=pad_y, width=width - pad_x * 2)
 
     if mode == "listening":
-        canvas = tk.Canvas(
-            root, width=60, height=body_h, bg=CARD_BG_HEX, highlightthickness=0
-        )
-        canvas.place(x=pad_x + ACCENT_BAR_W, y=pad_y + header_h + 8)
+        canvas = tk.Canvas(root, width=60, height=body_h, bg=CARD_BG_HEX, highlightthickness=0)
+        canvas.place(x=pad_x, y=pad_y + header_h + 8)
         bar_w, gap = 6, 10
         bars = []
         y_base = body_h - 4
         for i in range(4):
             x0 = i * (bar_w + gap)
             bar = canvas.create_rectangle(
-                x0, y_base - 6, x0 + bar_w, y_base, fill=ACCENT_HEX, outline=""
+                x0, y_base - 6, x0 + bar_w, y_base, fill=TEXT_PRIMARY, outline=""
             )
             bars.append(bar)
         _start_listening_animation(canvas, bars)
@@ -155,110 +184,112 @@ def show_popup(
             bg=CARD_BG_HEX,
             fg=TEXT_PRIMARY,
             font=body_font,
-            wraplength=width - pad_x * 2 - ACCENT_BAR_W,
+            wraplength=width - pad_x * 2,
             justify="left",
             anchor="nw",
         )
-        body.place(
-            x=pad_x + ACCENT_BAR_W,
-            y=pad_y + header_h + 8,
-            width=width - pad_x * 2 - ACCENT_BAR_W,
-            height=body_h,
-        )
+        body.place(x=pad_x, y=pad_y + header_h + 8, width=width - pad_x * 2, height=body_h)
         body.bind("<Button-1>", lambda _e: root.destroy())
 
     header.bind("<Button-1>", lambda _e: root.destroy())
     bg_label.bind("<Button-1>", lambda _e: root.destroy())
 
-    root.update_idletasks()
-    screen_w = root.winfo_screenwidth()
-    screen_h = root.winfo_screenheight()
-    target_x = screen_w - width - 20
-    target_y = screen_h - card_h - 60
-
-    _animate_slide(root, target_x, target_y, width, card_h)
+    _place_bottom_right(root, width, card_h)
 
     root.after(seconds * 1000, root.destroy)
     root.mainloop()
 
 
-def show_text_prompt(width: int = 380, title: str = "Ask Gemini"):
+def show_ask_bar(width: int = 380, title: str = "Ask Gemini", mic_enabled: bool = True):
     """
-    Same floating card, but with a text box instead of an answer — the
-    "type instead of speak" fallback, like the keyboard icon on Android's
-    Assistant when it can't hear you. Enter submits, Escape/closing the
-    window cancels. Blocks until one of those happens and returns the
-    typed text, or None if cancelled / left blank.
+    One input bar: type a prompt and hit Enter, or click the mic icon to
+    speak instead (when a microphone is available). Escape or closing the
+    window cancels.
+
+    Returns a (mode, value) tuple:
+      ("text", "what you typed")  — Enter with non-empty text
+      ("voice", None)             — mic icon clicked
+      (None, None)                — cancelled / closed empty
     """
-    root = tk.Tk()
-    root.overrideredirect(True)
-    root.attributes("-topmost", True)
+    root = _new_card_root()
 
-    if IS_WINDOWS:
-        root.configure(bg=SENTINEL)
-        root.attributes("-transparentcolor", SENTINEL)
-    else:
-        root.configure(bg=CARD_BG_HEX)
-
-    pad_x, pad_y = 18, 16
-    header_font = ("Segoe UI", 10, "bold")
+    pad_x, pad_y = 16, 14
+    header_font = ("Segoe UI", 9, "bold")
     entry_font = ("Segoe UI", 12)
-    entry_h = 32
+    row_h = 36
+    mic_btn_w = 36 if mic_enabled else 0
+    gap = 8 if mic_enabled else 0
 
-    header_h = _measure_height(root, title, width - pad_x * 2, header_font)
-    card_h = pad_y * 2 + header_h + 10 + entry_h
+    header_h = _measure_height(root, title.upper(), width - pad_x * 2, header_font)
+    card_h = pad_y * 2 + header_h + 10 + row_h
 
     card_img = _rounded_card_image(width, card_h)
     photo = ImageTk.PhotoImage(card_img)
-
     bg_label = tk.Label(root, image=photo, bg=SENTINEL if IS_WINDOWS else CARD_BG_HEX, bd=0)
     bg_label.image = photo
     bg_label.place(x=0, y=0)
 
     header = tk.Label(
-        root, text=title, bg=CARD_BG_HEX, fg=ACCENT_HEX, font=header_font, anchor="w"
+        root, text=title.upper(), bg=CARD_BG_HEX, fg=TEXT_MUTED, font=header_font, anchor="w"
     )
-    header.place(x=pad_x + ACCENT_BAR_W, y=pad_y, width=width - pad_x * 2 - ACCENT_BAR_W)
+    header.place(x=pad_x, y=pad_y, width=width - pad_x * 2)
+
+    row_y = pad_y + header_h + 10
+    entry_w = width - pad_x * 2 - mic_btn_w - gap
 
     entry_var = tk.StringVar()
     entry = tk.Entry(
         root,
         textvariable=entry_var,
         font=entry_font,
-        bg="#2A2825",
+        bg=FIELD_BG_HEX,
         fg=TEXT_PRIMARY,
         insertbackground=TEXT_PRIMARY,
         relief="flat",
+        highlightthickness=1,
+        highlightbackground="#2A2A2A",
+        highlightcolor=TEXT_PRIMARY,
     )
-    entry.place(
-        x=pad_x + ACCENT_BAR_W,
-        y=pad_y + header_h + 10,
-        width=width - pad_x * 2 - ACCENT_BAR_W - 10,
-        height=entry_h,
-    )
+    entry.place(x=pad_x, y=row_y, width=entry_w, height=row_h)
 
-    result = {"text": None}
+    result = {"mode": None, "value": None}
 
-    def submit(_event=None):
-        result["text"] = entry_var.get().strip() or None
-        root.destroy()
+    def submit_text(_event=None):
+        typed = entry_var.get().strip()
+        if typed:
+            result["mode"], result["value"] = "text", typed
+            root.destroy()
 
     def cancel(_event=None):
-        result["text"] = None
         root.destroy()
 
-    entry.bind("<Return>", submit)
+    def trigger_voice():
+        result["mode"] = "voice"
+        root.destroy()
+
+    entry.bind("<Return>", submit_text)
     entry.bind("<Escape>", cancel)
     root.protocol("WM_DELETE_WINDOW", cancel)
 
-    root.update_idletasks()
-    screen_w = root.winfo_screenwidth()
-    screen_h = root.winfo_screenheight()
-    target_x = screen_w - width - 20
-    target_y = screen_h - card_h - 60
+    if mic_enabled:
+        mic_photo = ImageTk.PhotoImage(_mic_icon(18, TEXT_PRIMARY))
+        mic_btn = tk.Button(
+            root,
+            image=mic_photo,
+            bg=FIELD_BG_HEX,
+            activebackground="#1C1C1C",
+            bd=0,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground="#2A2A2A",
+            cursor="hand2",
+            command=trigger_voice,
+        )
+        mic_btn.image = mic_photo
+        mic_btn.place(x=pad_x + entry_w + gap, y=row_y, width=mic_btn_w, height=row_h)
 
-    _animate_slide(root, target_x, target_y, width, card_h)
+    _place_bottom_right(root, width, card_h)
     root.after(50, lambda: (root.focus_force(), entry.focus_set()))
 
     root.mainloop()
-    return result["text"]
+    return result["mode"], result["value"]

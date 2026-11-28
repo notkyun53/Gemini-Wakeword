@@ -1,0 +1,87 @@
+# --- Gemini WakeWord Popup config ---
+
+# Wake word model. openWakeWord ships pretrained models for these names:
+#   "hey_jarvis", "alexa", "hey_mycroft", "hey_rhasspy"
+# There is no pretrained "hey gemini" model, so the easiest path is to pick
+# one of the built-ins below and just treat it as your trigger phrase.
+# (README.md explains how to train a real custom "Hey Gemini" model later.)
+wake_word: "hey_jarvis"
+wake_word_threshold: 0.5
+
+# Which AI provider answers your question after the wake word fires.
+# Options: "gemini", "groq", "nvidia" — currently set up for Groq-only.
+provider: "groq"
+
+groq_api_key: "YOUR_GROQ_API_KEY"
+groq_model: "openai/gpt-oss-120b"
+
+# Unused with provider: "groq" — only fill these in if you switch providers
+# back to Gemini or NVIDIA later. Safe to leave as placeholders.
+gemini_api_key: "YOUR_GEMINI_API_KEY"
+gemini_model: "gemini-2.0-flash"
+nvidia_api_key: "YOUR_NVIDIA_API_KEY"
+nvidia_model: "meta/llama-3.1-70b-instruct"
+
+# Speech-to-text for what you say after the wake word. Always Groq's hosted
+# Whisper endpoint, same groq_api_key as above.
+stt_model: "whisper-large-v3-turbo"
+
+# --- Conversation mode (Xiaozhi-style: stay active after the wake word) ---
+# After answering once, it keeps listening for follow-ups WITHOUT needing the
+# wake word again, using silence detection instead of a fixed timer to know
+# when you've finished a sentence. It drops back to wake-word-only listening
+# after `conversation_silence_timeout` seconds of you not saying anything.
+conversation_mode: true
+
+# Max length of a single turn's recording (safety cap).
+max_turn_seconds: 15
+
+# How long a pause after speech counts as "done talking" for that turn.
+end_of_turn_silence: 1.2
+
+# RMS energy cutoff that counts as "speech" vs "quiet room". Mic-dependent —
+# raise it if background noise keeps triggering turns, lower it if it's
+# cutting off your sentences.
+energy_threshold: 350
+
+# After answering, how many seconds of total silence (no speech starting at
+# all) before giving up on the conversation and going back to sleep.
+conversation_silence_timeout: 8
+
+# --- Actions: can it DO things, not just answer? ---
+# When true, the LLM can call real functions (actions.py) — open apps/URLs/
+# folders, take a screenshot, save a voice note, lock the PC, set volume,
+# shut down/restart/sleep — instead of only replying with text.
+# Heads up: there's no voice ID, so anything within earshot that says the
+# wake word plus a command-shaped sentence can trigger these.
+enable_actions: true
+
+# Arbitrary shell-command execution is the one action that could do real
+# damage from a misheard phrase, so it's opt-in separately from the rest.
+allow_shell_commands: false
+
+# Grace period (seconds) before a voice-triggered shutdown/restart actually
+# happens, giving you a window to say "cancel shutdown" if it was misheard.
+# This is the default power_action() falls back to in actions.py; the model
+# can also ask for a different delay itself if you say e.g. "in 2 minutes".
+shutdown_delay_seconds: 30
+
+# --- Computer control (Kimi/"computer use"-style) ---
+# OFF by default. When true, the model can click buttons/fields by name
+# (via Windows' UI Automation — see computer_control.py), type text, press
+# keys, move the mouse, and ask Gemini's vision to describe what's on
+# screen. This is a real step up from the actions above: it's general GUI
+# control triggered by voice, with no voice ID, and blind pixel-coordinate
+# clicks (click_at/move_mouse) have no vision-grounding behind them — read
+# computer_control.py's module docstring before turning this on for real.
+enable_computer_control: false
+
+# Which microphone to listen on. Leave as `null` to use Windows' current
+# default recording device. If you've got a USB mic plugged in and it's not
+# picking that up, run `python list_audio_devices.py` to see every input
+# device's index, then set the number here, e.g. input_device: 3
+input_device: null
+
+# Popup look
+popup_seconds: 10
+popup_width: 380

@@ -1,0 +1,38 @@
+name: Build Windows exe
+
+# Trigger from your phone: push a commit, or open this workflow in the
+# GitHub mobile app / github.com in a browser and tap "Run workflow".
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install --upgrade pyinstaller-hooks-contrib
+
+      - name: Build exe with PyInstaller
+        run: |
+          pyinstaller --onefile --windowed --collect-all scipy --name GeminiWakeWord main.py
+
+      - name: Bundle config alongside the exe
+        run: |
+          copy config.yaml dist\config.yaml
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GeminiWakeWord-windows
+          path: dist/

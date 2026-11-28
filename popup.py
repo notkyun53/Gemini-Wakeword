@@ -180,3 +180,85 @@ def show_popup(
 
     root.after(seconds * 1000, root.destroy)
     root.mainloop()
+
+
+def show_text_prompt(width: int = 380, title: str = "Ask Gemini"):
+    """
+    Same floating card, but with a text box instead of an answer — the
+    "type instead of speak" fallback, like the keyboard icon on Android's
+    Assistant when it can't hear you. Enter submits, Escape/closing the
+    window cancels. Blocks until one of those happens and returns the
+    typed text, or None if cancelled / left blank.
+    """
+    root = tk.Tk()
+    root.overrideredirect(True)
+    root.attributes("-topmost", True)
+
+    if IS_WINDOWS:
+        root.configure(bg=SENTINEL)
+        root.attributes("-transparentcolor", SENTINEL)
+    else:
+        root.configure(bg=CARD_BG_HEX)
+
+    pad_x, pad_y = 18, 16
+    header_font = ("Segoe UI", 10, "bold")
+    entry_font = ("Segoe UI", 12)
+    entry_h = 32
+
+    header_h = _measure_height(root, title, width - pad_x * 2, header_font)
+    card_h = pad_y * 2 + header_h + 10 + entry_h
+
+    card_img = _rounded_card_image(width, card_h)
+    photo = ImageTk.PhotoImage(card_img)
+
+    bg_label = tk.Label(root, image=photo, bg=SENTINEL if IS_WINDOWS else CARD_BG_HEX, bd=0)
+    bg_label.image = photo
+    bg_label.place(x=0, y=0)
+
+    header = tk.Label(
+        root, text=title, bg=CARD_BG_HEX, fg=ACCENT_HEX, font=header_font, anchor="w"
+    )
+    header.place(x=pad_x + ACCENT_BAR_W, y=pad_y, width=width - pad_x * 2 - ACCENT_BAR_W)
+
+    entry_var = tk.StringVar()
+    entry = tk.Entry(
+        root,
+        textvariable=entry_var,
+        font=entry_font,
+        bg="#2A2825",
+        fg=TEXT_PRIMARY,
+        insertbackground=TEXT_PRIMARY,
+        relief="flat",
+    )
+    entry.place(
+        x=pad_x + ACCENT_BAR_W,
+        y=pad_y + header_h + 10,
+        width=width - pad_x * 2 - ACCENT_BAR_W - 10,
+        height=entry_h,
+    )
+
+    result = {"text": None}
+
+    def submit(_event=None):
+        result["text"] = entry_var.get().strip() or None
+        root.destroy()
+
+    def cancel(_event=None):
+        result["text"] = None
+        root.destroy()
+
+    entry.bind("<Return>", submit)
+    entry.bind("<Escape>", cancel)
+    root.protocol("WM_DELETE_WINDOW", cancel)
+
+    root.update_idletasks()
+    screen_w = root.winfo_screenwidth()
+    screen_h = root.winfo_screenheight()
+    target_x = screen_w - width - 20
+    target_y = screen_h - card_h - 60
+
+    _animate_slide(root, target_x, target_y, width, card_h)
+    root.after(50, lambda: (root.focus_force(), entry.focus_set()))
+
+    root.mainloop()
+    return result["text"]

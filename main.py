@@ -10,12 +10,19 @@ first answer and keeps taking follow-up turns (Xiaozhi-style) using silence
 detection instead of requiring the wake word every time, until you go quiet
 for `conversation_silence_timeout` seconds.
 
+No microphone? Right-click (or click) the tray icon -> "Type a prompt..."
+opens the same card with a text box instead, like the keyboard fallback on
+Android's Assistant. This works whether or not a mic is present; when none
+is detected at startup, voice listening is skipped entirely and typing is
+the only way in, same look either way.
+
 Usage:
     python main.py
     (or run the packaged .exe built by the GitHub Actions workflow)
 """
 
 import os
+import queue
 import sys
 import threading
 import time
@@ -52,13 +59,42 @@ import pystray
 from wakeword import WakeWordListener
 from stt import record_until_silence, transcribe
 from llm import ask
-from popup import show_popup
+from popup import show_popup, show_text_prompt
 import startup
+
+# Tkinter isn't officially thread-safe. Voice turns run on a background
+# thread while typed prompts are handled on the main thread, and both call
+# into popup.py, so every call is serialized through this lock to make
+# sure only one Tk root ever exists at a time.
+POPUP_LOCK = threading.Lock()
+
+
+def safe_popup(*args, **kwargs):
+    with POPUP_LOCK:
+        show_popup(*args, **kwargs)
+
+
+def safe_text_prompt(*args, **kwargs):
+    with POPUP_LOCK:
+        return show_text_prompt(*args, **kwargs)
 
 
 def load_config(path: str = "config.yaml") -> dict:
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def mic_available(input_device=None) -> bool:
+    """
+    Cheap check for a usable input device, so we can fall back to typed
+    prompts instead of repeatedly hitting the same PortAudioError every
+    time the wake-word listener tries to open the mic.
+    """
+    try:
+        sd.check_input_settings(device=input_device, samplerate=16000, channels=1)
+        return True
+    except Exception:
+        return False
 
 
 def make_tray_icon() -> Image.Image:
@@ -68,33 +104,42 @@ def make_tray_icon() -> Image.Image:
     return img
 
 
-def run_tray(stop_event: threading.Event):
+def run_tray(stop_event: threading.Event, text_queue: "queue.Queue"):
     def on_quit(icon, _item):
         stop_event.set()
         icon.stop()
+
+    def on_type_prompt(icon, _item):
+        text_queue.put(True)
 
     icon = pystray.Icon(
         "gemini-wakeword",
         make_tray_icon(),
         "Gemini WakeWord",
-        menu=pystray.Menu(pystray.MenuItem("Quit", on_quit)),
+        menu=pystray.Menu(
+            pystray.MenuItem("Type a prompt...", on_type_prompt, default=True),
+            pystray.MenuItem("Quit", on_quit),
+        ),
     )
     icon.run()
 
 
-def handle_one_turn(wav_bytes: bytes, cfg: dict) -> bool:
-    """Transcribes + answers one turn. Returns False if there was nothing said."""
-    question = transcribe(wav_bytes, api_key=cfg["groq_api_key"], model=cfg["stt_model"])
-    if not question:
-        return False
-
+def answer_question(question: str, cfg: dict):
     answer = ask(cfg["provider"], question, cfg)
-    show_popup(
+    safe_popup(
         answer,
         width=cfg["popup_width"],
         seconds=cfg["popup_seconds"],
         title=question,
     )
+
+
+def handle_one_turn(wav_bytes: bytes, cfg: dict) -> bool:
+    """Transcribes + answers one voice turn. Returns False if nothing was said."""
+    question = transcribe(wav_bytes, api_key=cfg["groq_api_key"], model=cfg["stt_model"])
+    if not question:
+        return False
+    answer_question(question, cfg)
     return True
 
 
@@ -117,6 +162,103 @@ def run_conversation(cfg: dict):
         handle_one_turn(wav_bytes, cfg)
 
 
+def voice_loop(cfg: dict, stop_event: threading.Event):
+    """Wake-word listening + voice turns. Only started when a mic is present."""
+    listener = WakeWordListener(
+        cfg["wake_word"], cfg["wake_word_threshold"], input_device=cfg.get("input_device")
+    )
+    print(f"Listening for wake word '{cfg['wake_word']}'... (tray icon to quit)")
+
+    while not stop_event.is_set():
+        try:
+            listener.wait_for_wake_word()
+            safe_popup("", width=cfg["popup_width"], seconds=2, title="Gemini", mode="listening")
+
+            if cfg.get("conversation_mode", True):
+                # First turn: give a bit more patience to start talking, since
+                # the wake word itself just fired.
+                wav_bytes = record_until_silence(
+                    max_seconds=cfg["max_turn_seconds"],
+                    silence_duration=cfg["end_of_turn_silence"],
+                    energy_threshold=cfg["energy_threshold"],
+                    start_timeout=cfg["max_turn_seconds"],
+                    input_device=cfg.get("input_device"),
+                )
+                if wav_bytes is None:
+                    safe_popup("Didn't catch that.", width=cfg["popup_width"], seconds=cfg["popup_seconds"])
+                    continue
+                handle_one_turn(wav_bytes, cfg)
+                run_conversation(cfg)  # keeps going until silence timeout
+            else:
+                wav_bytes = record_until_silence(
+                    max_seconds=cfg["max_turn_seconds"],
+                    silence_duration=cfg["end_of_turn_silence"],
+                    energy_threshold=cfg["energy_threshold"],
+                    start_timeout=cfg["max_turn_seconds"],
+                    input_device=cfg.get("input_device"),
+                )
+                if not wav_bytes:
+                    safe_popup("Didn't catch that.", width=cfg["popup_width"], seconds=cfg["popup_seconds"])
+                    continue
+                handle_one_turn(wav_bytes, cfg)
+
+        except sd.PortAudioError:
+            # No usable microphone (unplugged mid-run, mic access blocked in
+            # Windows privacy settings, wrong input_device index, etc).
+            # Retrying instantly in a loop just burns CPU and spams the
+            # popup, so log once per failure, tell the person they can type
+            # instead, and back off.
+            traceback.print_exc()
+            safe_popup(
+                "No microphone found — use the tray icon's 'Type a "
+                "prompt...' instead, or check Windows Sound/Privacy settings.",
+                width=cfg.get("popup_width", 380),
+                seconds=5,
+            )
+            time.sleep(5)
+
+        except Exception:
+            # Keep the listener alive even if one round-trip fails
+            # (bad wifi, API error, mic hiccup, etc.) — log for debugging.
+            traceback.print_exc()
+            safe_popup(
+                f"Something went wrong — see {LOG_PATH}"
+                if LOGGING_TO_FILE
+                else "Something went wrong — check the console.",
+                width=cfg.get("popup_width", 380),
+                seconds=5,
+            )
+
+
+def text_loop(cfg: dict, stop_event: threading.Event, text_queue: "queue.Queue"):
+    """
+    Handles "Type a prompt..." requests from the tray icon. Runs on the
+    main thread for the lifetime of the app, whether or not a mic/voice
+    loop is also running in the background.
+    """
+    while not stop_event.is_set():
+        try:
+            text_queue.get(timeout=0.5)
+        except queue.Empty:
+            continue
+
+        question = safe_text_prompt(width=cfg.get("popup_width", 380), title="Ask Gemini")
+        if not question:
+            continue
+
+        try:
+            answer_question(question, cfg)
+        except Exception:
+            traceback.print_exc()
+            safe_popup(
+                f"Something went wrong — see {LOG_PATH}"
+                if LOGGING_TO_FILE
+                else "Something went wrong — check the console.",
+                width=cfg.get("popup_width", 380),
+                seconds=5,
+            )
+
+
 def main():
     if "--install-startup" in sys.argv:
         print(startup.install())
@@ -131,73 +273,27 @@ def main():
     # with no direct access to cfg.
     os.environ["GROQ_API_KEY_RUNTIME"] = cfg.get("groq_api_key", "")
     stop_event = threading.Event()
+    text_queue: "queue.Queue" = queue.Queue()
 
-    tray_thread = threading.Thread(target=run_tray, args=(stop_event,), daemon=True)
+    tray_thread = threading.Thread(target=run_tray, args=(stop_event, text_queue), daemon=True)
     tray_thread.start()
 
-    listener = WakeWordListener(
-        cfg["wake_word"], cfg["wake_word_threshold"], input_device=cfg.get("input_device")
-    )
-    print(f"Listening for wake word '{cfg['wake_word']}'... (tray icon to quit)")
+    if mic_available(cfg.get("input_device")):
+        voice_thread = threading.Thread(target=voice_loop, args=(cfg, stop_event), daemon=True)
+        voice_thread.start()
+    else:
+        print("No microphone detected at startup — voice wake-word disabled; "
+              "use the tray icon's 'Type a prompt...' instead.")
+        safe_popup(
+            "No microphone detected. Click the tray icon and choose "
+            "'Type a prompt...' to ask Gemini by typing instead.",
+            width=cfg.get("popup_width", 380),
+            seconds=6,
+        )
 
-    while not stop_event.is_set():
-        try:
-            listener.wait_for_wake_word()
-            show_popup("", width=cfg["popup_width"], seconds=2, title="Gemini", mode="listening")
-
-            if cfg.get("conversation_mode", True):
-                # First turn: give a bit more patience to start talking, since
-                # the wake word itself just fired.
-                wav_bytes = record_until_silence(
-                    max_seconds=cfg["max_turn_seconds"],
-                    silence_duration=cfg["end_of_turn_silence"],
-                    energy_threshold=cfg["energy_threshold"],
-                    start_timeout=cfg["max_turn_seconds"],
-                    input_device=cfg.get("input_device"),
-                )
-                if wav_bytes is None:
-                    show_popup("Didn't catch that.", width=cfg["popup_width"], seconds=cfg["popup_seconds"])
-                    continue
-                handle_one_turn(wav_bytes, cfg)
-                run_conversation(cfg)  # keeps going until silence timeout
-            else:
-                wav_bytes = record_until_silence(
-                    max_seconds=cfg["max_turn_seconds"],
-                    silence_duration=cfg["end_of_turn_silence"],
-                    energy_threshold=cfg["energy_threshold"],
-                    start_timeout=cfg["max_turn_seconds"],
-                    input_device=cfg.get("input_device"),
-                )
-                if not wav_bytes:
-                    show_popup("Didn't catch that.", width=cfg["popup_width"], seconds=cfg["popup_seconds"])
-                    continue
-                handle_one_turn(wav_bytes, cfg)
-
-        except sd.PortAudioError:
-            # No usable microphone (no default input device, mic access
-            # blocked in Windows privacy settings, wrong input_device
-            # index, etc). Retrying instantly in a loop just burns CPU
-            # and spams the popup, so log once per failure and back off.
-            traceback.print_exc()
-            show_popup(
-                "No microphone found — check Windows Sound settings "
-                "(Input) and Privacy > Microphone access.",
-                width=cfg.get("popup_width", 380),
-                seconds=5,
-            )
-            time.sleep(5)
-
-        except Exception:
-            # Keep the listener alive even if one round-trip fails
-            # (bad wifi, API error, mic hiccup, etc.) — log for debugging.
-            traceback.print_exc()
-            show_popup(
-                f"Something went wrong — see {LOG_PATH}"
-                if LOGGING_TO_FILE
-                else "Something went wrong — check the console.",
-                width=cfg.get("popup_width", 380),
-                seconds=5,
-            )
+    # Typed prompts work whether or not voice is running, and keep the
+    # process (and the tray icon) alive until Quit is chosen.
+    text_loop(cfg, stop_event, text_queue)
 
 
 if __name__ == "__main__":

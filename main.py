@@ -20,6 +20,16 @@ import sys
 import threading
 import traceback
 
+# When built with PyInstaller's --windowed flag there is no console, so
+# sys.stdout/sys.stderr are None. Several dependencies (tqdm's download
+# progress bar in openwakeword, logging, etc.) assume they can always
+# write to them and crash with "AttributeError: 'NoneType' object has no
+# attribute 'write'" otherwise. Give them harmless no-op streams instead.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w")
+
 import yaml
 from PIL import Image, ImageDraw
 import pystray

@@ -22,13 +22,25 @@ import traceback
 
 # When built with PyInstaller's --windowed flag there is no console, so
 # sys.stdout/sys.stderr are None. Several dependencies (tqdm's download
-# progress bar in openwakeword, logging, etc.) assume they can always
-# write to them and crash with "AttributeError: 'NoneType' object has no
-# attribute 'write'" otherwise. Give them harmless no-op streams instead.
-if sys.stdout is None:
-    sys.stdout = open(os.devnull, "w")
-if sys.stderr is None:
-    sys.stderr = open(os.devnull, "w")
+# progress bar in openwakeword, print(), traceback.print_exc(), etc.)
+# assume they can always write to them and crash with
+# "AttributeError: 'NoneType' object has no attribute 'write'" otherwise.
+#
+# Point them at a real log file instead of throwing the output away, so
+# there is still somewhere to look when "Something went wrong" pops up.
+LOG_PATH = os.path.join(
+    os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+    "GeminiWakeWord",
+    "log.txt",
+)
+LOGGING_TO_FILE = sys.stdout is None or sys.stderr is None
+if LOGGING_TO_FILE:
+    os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+    _log_file = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = _log_file
+    if sys.stderr is None:
+        sys.stderr = _log_file
 
 import yaml
 from PIL import Image, ImageDraw
@@ -160,17 +172,25 @@ def main():
 
         except Exception:
             # Keep the listener alive even if one round-trip fails
-            # (bad wifi, API error, mic hiccup, etc.) — print for debugging.
+            # (bad wifi, API error, mic hiccup, etc.) — log for debugging.
             traceback.print_exc()
             show_popup(
-                "Something went wrong — check the console.",
+                f"Something went wrong — see {LOG_PATH}"
+                if LOGGING_TO_FILE
+                else "Something went wrong — check the console.",
                 width=cfg.get("popup_width", 380),
                 seconds=5,
             )
 
 
 if __name__ == "__main__":
+    if LOGGING_TO_FILE:
+        import datetime
+        print(f"\n=== Gemini WakeWord started {datetime.datetime.now()} ===")
     try:
         main()
     except KeyboardInterrupt:
         sys.exit(0)
+    except Exception:
+        traceback.print_exc()
+        raise

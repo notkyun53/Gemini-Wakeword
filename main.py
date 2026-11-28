@@ -117,7 +117,7 @@ def run_tray(stop_event: threading.Event, text_queue: "queue.Queue"):
         make_tray_icon(),
         "Gemini WakeWord",
         menu=pystray.Menu(
-            pystray.MenuItem("Type a prompt...", on_type_prompt, default=True),
+            pystray.MenuItem("Type a prompt...", on_type_prompt),
             pystray.MenuItem("Quit", on_quit),
         ),
     )

@@ -78,7 +78,21 @@ def safe_ask_bar(*args, **kwargs):
         return show_ask_bar(*args, **kwargs)
 
 
-def load_config(path: str = "config.yaml") -> dict:
+def _app_dir() -> str:
+    """
+    Directory the exe (or script) lives in, regardless of the process's
+    current working directory — which Windows does NOT set to the exe's
+    folder when launching from the Run registry key at login, so a plain
+    relative path like "config.yaml" can silently fail to be found there.
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def load_config(path: str = None) -> dict:
+    if path is None:
+        path = os.path.join(_app_dir(), "config.yaml")
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
 

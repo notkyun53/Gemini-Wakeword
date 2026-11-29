@@ -82,6 +82,3 @@ enable_computer_control: false
 # device's index, then set the number here, e.g. input_device: 3
 input_device: null
 
-# Popup look
-popup_seconds: 10
-popup_width: 380

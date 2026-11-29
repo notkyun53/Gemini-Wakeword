@@ -20,10 +20,10 @@ import actions
 
 
 SYSTEM_PROMPT = (
-    "You are a fast voice assistant popping up on someone's Windows desktop, "
-    "like Google Assistant on Android. Answer in 1-3 short sentences unless "
+    "You are a fast voice assistant answering in a small app window on "
+    "someone's Windows desktop. Answer in 1-3 short sentences unless "
     "the question clearly needs more detail. No markdown, since this is "
-    "shown in a small popup window. If a tool is available and the user is "
+    "shown in a plain-text log. If a tool is available and the user is "
     "clearly asking you to DO something (open an app, take a screenshot, "
     "shut down, etc.) rather than asking a question, call the matching tool "
     "instead of just describing what you'd do. "
